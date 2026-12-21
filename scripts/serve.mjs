@@ -102,7 +102,7 @@ async function apiLead(req, res, env) {
 
 export function start(port = PORT, { env } = {}) {
   const leadEnv = env || { ...process.env };
-  if (!leadEnv.LEAD_WEBHOOK_URL && !leadEnv.RESEND_API_KEY) leadEnv.LEAD_DEV_SINK = '1';
+  if (!leadEnv.LEAD_WEBHOOK_URL) leadEnv.LEAD_DEV_SINK = '1';
   const server = createServer(async (req, res) => {
     try {
       if (req.url.split('?')[0] === '/api/lead') { await apiLead(req, res, leadEnv); return; }

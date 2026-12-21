@@ -27,7 +27,7 @@
     appendCampaignRef: true,
 
     /* Endereço (no próprio site) que registra os leads do formulário numa
-       planilha e/ou e-mail. Vazio = o formulário só abre o WhatsApp.
+       Planilha Google. Vazio = o formulário só abre o WhatsApp.
        Os destinos são configurados na hospedagem (ver README → Leads). */
     leadEndpoint: '/api/lead',
 

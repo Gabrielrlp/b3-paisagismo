@@ -551,7 +551,7 @@
   /* ------------------------------------------------------------------------
      Formulário → WhatsApp
      ------------------------------------------------------------------------ */
-  /* Registra o lead no servidor (planilha / e-mail) sem atrasar a abertura do
+  /* Registra o lead no servidor (Planilha Google) sem atrasar a abertura do
      WhatsApp. keepalive garante o envio mesmo se a página for trocada. */
   var leadEndpoint = /^\/[\w\-/]*$/.test(String(CFG.leadEndpoint || '')) ? CFG.leadEndpoint : '';
 
