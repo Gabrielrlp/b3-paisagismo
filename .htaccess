@@ -14,7 +14,7 @@ ErrorDocument 404 /404.html
   RewriteCond %{HTTP:X-Forwarded-Proto} !https
   RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
   # Bloqueia arquivos de desenvolvimento caso sejam enviados por engano
-  RewriteRule (^|/)(\.git|node_modules|tests|scripts)(/|$) - [F,L]
+  RewriteRule (^|/)(\.git|node_modules|tests|scripts|lib|functions|netlify|api|docs)(/|$) - [F,L]
   RewriteRule (^|/)(package(-lock)?\.json|README\.md|vercel\.json|_headers)$ - [F,L]
 </IfModule>
 

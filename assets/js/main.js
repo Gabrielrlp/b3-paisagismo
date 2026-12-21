@@ -551,6 +551,26 @@
   /* ------------------------------------------------------------------------
      Formulário → WhatsApp
      ------------------------------------------------------------------------ */
+  /* Registra o lead no servidor (planilha / e-mail) sem atrasar a abertura do
+     WhatsApp. keepalive garante o envio mesmo se a página for trocada. */
+  var leadEndpoint = /^\/[\w\-/]*$/.test(String(CFG.leadEndpoint || '')) ? CFG.leadEndpoint : '';
+
+  function sendLead(data, elapsed) {
+    if (!leadEndpoint || !window.fetch) return;
+    var payload = { elapsed: elapsed, foco: attribution.foco || '' };
+    Object.keys(data).forEach(function (k) { payload[k] = data[k]; });
+    ATTR_KEYS.forEach(function (k) { if (k !== 'foco' && attribution[k]) payload[k] = attribution[k]; });
+    try {
+      window.fetch(leadEndpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        credentials: 'same-origin',
+        keepalive: true,
+      }).catch(function () { /* o WhatsApp continua sendo o canal principal */ });
+    } catch (e) { /* idem */ }
+  }
+
   function initForm() {
     var form = $('#lead-form');
     if (!form) return;
@@ -568,6 +588,10 @@
 
     var rules = {
       nome: function (v) { return v.length < 2 ? 'Informe seu nome.' : (!/^[\p{L}\p{M}' .-]+$/u.test(v) ? 'Use apenas letras no nome.' : ''); },
+      telefone: function (v) {
+        var d = v.replace(/\D/g, '');
+        return !d ? 'Informe seu WhatsApp ou telefone.' : (d.length < 10 || d.length > 13 ? 'Confira o número com DDD.' : '');
+      },
       cidade: function (v) { return v.length < 2 ? 'Informe a cidade do projeto.' : ''; },
       tipo: function (v) { return v ? '' : 'Selecione o tipo de espaço.'; },
     };
@@ -619,6 +643,7 @@
       if (now - lastSubmit < 4000) return; // evita duplo toque
       var data = {
         nome: clean(form.elements.nome.value, 80),
+        telefone: clean(form.elements.telefone.value, 25),
         cidade: clean(form.elements.cidade.value, 60),
         tipo: clean(form.elements.tipo.value, 60),
         servico: clean((form.querySelector('input[name="servico"]:checked') || {}).value, 60),
@@ -650,6 +675,7 @@
       var url = waUrl(lines.join('\n'));
 
       track('generate_lead', { tipo: data.tipo, servico: data.servico || 'nao_informado' });
+      sendLead(data, now - LOADED_AT);
 
       var mobile = window.matchMedia('(pointer: coarse)').matches;
       if (mobile) {

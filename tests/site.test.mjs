@@ -12,7 +12,9 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
+import { createServer } from 'node:http';
 import { start, parseHeadersFile } from '../scripts/serve.mjs';
+import { handleLead, sheetSafe } from '../lib/lead.js';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const PORT = Number(process.env.TEST_PORT || 4199);
@@ -25,14 +27,33 @@ const html = readFileSync(join(ROOT, 'index.html'), 'utf8');
 let server;
 let browser;
 
+/* Webhook falso (faz o papel da planilha Google) para conferir o que chega. */
+const HOOK_PORT = PORT - 1;
+const HOOK_URL = `http://127.0.0.1:${HOOK_PORT}/hook`;
+const received = [];
+let hook;
+const LEAD_ENV = { LEAD_WEBHOOK_URL: HOOK_URL, LEAD_WEBHOOK_TOKEN: 'segredo-de-teste', LEAD_RATE_LIMIT: '100' };
+
 before(async () => {
-  server = await start(PORT);
+  hook = createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      const data = JSON.parse(body);
+      received.push(data);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: data.token === 'segredo-de-teste', erro: data.token === 'segredo-de-teste' ? undefined : 'nao autorizado' }));
+    });
+  });
+  await new Promise((ok) => hook.listen(HOOK_PORT, '127.0.0.1', ok));
+  server = await start(PORT, { env: LEAD_ENV });
   browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
   mkdirSync(SHOTS, { recursive: true });
 });
 after(async () => {
   await browser?.close();
   await new Promise((ok) => server?.close(ok));
+  await new Promise((ok) => hook?.close(ok));
 });
 
 const MOBILE = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true };
@@ -68,6 +89,12 @@ async function scrollThrough(page) {
     await page.waitForTimeout(30);
   }
   await page.evaluate(() => window.scrollTo(0, 0));
+}
+
+async function waitFor(fn, ms = 4000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { if (await fn()) return; await new Promise((r) => setTimeout(r, 50)); }
+  assert.fail('condição não atendida a tempo');
 }
 
 const decodeWa = (href) => decodeURIComponent(new URL(href).searchParams.get('text') || '');
@@ -107,7 +134,7 @@ describe('Configuração de segurança', () => {
     const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
     for (const [, attrs, body] of scripts) {
       if (/type="application\/ld\+json"/.test(attrs)) { JSON.parse(body); continue; }
-      assert.match(attrs, /src="\/assets\/js\/[\w-]+\.js"/, 'script sem src local');
+      assert.match(attrs, /src="assets\/js\/[\w-]+\.js"/, 'script sem src local');
       assert.equal(body.trim(), '', 'script inline encontrado');
     }
     assert.doesNotMatch(html, /\sstyle="/, 'atributo style inline');
@@ -126,9 +153,9 @@ describe('Configuração de segurança', () => {
       assert.match(tag, /\salt="/, tag);
       if (!tag.includes('id="lb-img"')) assert.match(tag, /width="\d+" height="\d+"/, tag);
     }
-    for (const [, path] of html.matchAll(/(?:src|href)="(\/[^"#?]*)"/g)) {
-      const file = path === '/' ? 'index.html' : path.slice(1);
-      assert.ok(existsSync(join(ROOT, file)), `arquivo ausente: ${path}`);
+    for (const [, path] of html.matchAll(/\s(?:src|href)="((?!https?:|#|data:|mailto:)[^"#?]+)"/g)) {
+      assert.ok(!path.startsWith('/'), `caminho absoluto quebra fora da raiz do domínio: ${path}`);
+      assert.ok(existsSync(join(ROOT, path)), `arquivo ausente: ${path}`);
     }
   });
 });
@@ -145,7 +172,7 @@ describe('Servidor e cabeçalhos HTTP', () => {
   });
 
   test('arquivos internos e tentativas de path traversal não são servidos', async () => {
-    for (const p of ['/package.json', '/tests/site.test.mjs', '/scripts/serve.mjs', '/.git/config', '/.htaccess', '/_headers', '/%2e%2e/%2e%2e/etc/passwd', '/..%2f..%2fetc/passwd']) {
+    for (const p of ['/lib/lead.js', '/functions/api/lead.js', '/docs/planilha-google-apps-script.gs', '/package.json', '/tests/site.test.mjs', '/scripts/serve.mjs', '/.git/config', '/.htaccess', '/_headers', '/%2e%2e/%2e%2e/etc/passwd', '/..%2f..%2fetc/passwd']) {
       const res = await fetch(BASE + p);
       assert.equal(res.status, 404, p);
       assert.doesNotMatch(await res.text(), /root:|"devDependencies"/, p);
@@ -204,6 +231,25 @@ describe('Responsividade, erros e recursos', () => {
       assert.ok(await page.locator('h1').isVisible(), p);
       await ctx.close();
     }
+  });
+
+  test('aberta direto do arquivo (duplo clique): estilos, fontes, imagens e scripts carregam', async () => {
+    const ctx = await browser.newContext({ ...MOBILE, deviceScaleFactor: 1 });
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto('file://' + join(ROOT, 'index.html'), { waitUntil: 'load' });
+    await scrollThrough(page);
+    await page.waitForTimeout(300);
+    const bg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    assert.equal(bg, 'rgb(246, 243, 236)', 'CSS não aplicado');
+    const font = await page.evaluate(() => document.fonts.check('300 40px "Cormorant Garamond"'));
+    assert.ok(font, 'fonte não carregada');
+    const broken = await page.$$eval('img', (imgs) => imgs.filter((i) => i.id !== 'lb-img' && i.offsetParent && !(i.complete && i.naturalWidth > 0)).map((i) => i.src));
+    assert.deepEqual(broken, []);
+    assert.ok(await page.evaluate(() => document.documentElement.classList.contains('reveal-ready')), 'JavaScript não executou');
+    assert.deepEqual(errors, []);
+    await ctx.close();
   });
 
   test('sem JavaScript: conteúdo visível, links de WhatsApp funcionais, envio do formulário bloqueado', async () => {
@@ -428,6 +474,7 @@ describe('Formulário de orçamento', () => {
     await page.waitForTimeout(1600);
     await page.click('#lead-form button[type=submit]');
     assert.equal(await page.getAttribute('#f-nome', 'aria-invalid'), 'true');
+    assert.equal(await page.getAttribute('#f-telefone', 'aria-invalid'), 'true');
     assert.equal(await page.getAttribute('#f-cidade', 'aria-invalid'), 'true');
     assert.equal(await page.getAttribute('#f-tipo', 'aria-invalid'), 'true');
     assert.equal(await page.evaluate(() => document.activeElement.id), 'f-nome');
@@ -436,6 +483,9 @@ describe('Formulário de orçamento', () => {
     await page.fill('#f-nome', '<img src=x onerror=alert(1)>');
     await page.click('#lead-form button[type=submit]');
     assert.equal(await page.textContent('#f-nome-err'), 'Use apenas letras no nome.');
+    await page.fill('#f-telefone', '9999');
+    await page.click('#lead-form button[type=submit]');
+    assert.equal(await page.textContent('#f-telefone-err'), 'Confira o número com DDD.');
     await page.locator('#contato').screenshot({ path: join(SHOTS, 'formulario-erros.png') });
     await ctx.close();
   });
@@ -450,6 +500,7 @@ describe('Formulário de orçamento', () => {
     await page.evaluate(() => document.addEventListener('b3:track', (e) => window.__ev(e.detail)));
     await page.waitForTimeout(1600);
     await page.fill('#f-nome', 'Maria José da Silva');
+    await page.fill('#f-telefone', '(34) 99999-1234');
     await page.fill('#f-cidade', 'Uberlândia');
     await page.selectOption('#f-tipo', 'Residência');
     await page.check('input[name="servico"][value="Execução e implantação"]', { force: true });
@@ -469,6 +520,17 @@ describe('Formulário de orçamento', () => {
     assert.match(await page.textContent('#form-status'), /Abrimos o WhatsApp/);
     assert.equal(await page.$$eval('#form-status script, #form-status img', (n) => n.length), 0);
     assert.ok(events.some((e) => e.event === 'generate_lead' && e.tipo === 'Residência'));
+    // o lead também chega à planilha (webhook), com origem da campanha e sem fórmulas
+    await waitFor(() => received.find((r) => r.nome === 'Maria José da Silva'));
+    const lead = received.find((r) => r.nome === 'Maria José da Silva');
+    assert.equal(lead.token, 'segredo-de-teste');
+    assert.equal(lead.telefone, '34999991234');
+    assert.equal(lead.cidade, 'Uberlândia');
+    assert.equal(lead.servico, 'Execução e implantação');
+    assert.equal(lead.utm_source, 'google');
+    assert.equal(lead.utm_campaign, 'fazendas');
+    assert.match(lead.recebido_em, /^\d{4}-\d\d-\d\dT/);
+    assert.equal(received.filter((r) => r.nome === 'Maria José da Silva').length, 1, 'lead duplicado');
     assert.deepEqual(issues, []);
     await page.locator('#contato').screenshot({ path: join(SHOTS, 'formulario-enviado.png') });
     await ctx.close();
@@ -478,12 +540,16 @@ describe('Formulário de orçamento', () => {
     const { ctx, page } = await open('/', MOBILE);
     await page.waitForTimeout(1600);
     await page.fill('#f-nome', 'João');
+    await page.fill('#f-telefone', '34 98888-7777');
     await page.fill('#f-cidade', 'Patrocínio');
     await page.selectOption('#f-tipo', 'Fazenda ou propriedade rural');
     const nav = page.waitForRequest(/^https:\/\/wa\.me\//);
     await page.click('#lead-form button[type=submit]');
     const req = await nav;
     assert.match(decodeWa(req.url()), /\*Tipo de espaço:\* Fazenda ou propriedade rural/);
+    // keepalive: o lead é registrado mesmo com a página indo para o WhatsApp
+    await waitFor(() => received.find((r) => r.nome === 'João'));
+    assert.equal(received.find((r) => r.nome === 'João').telefone, '34988887777');
     await ctx.close();
   });
 
@@ -492,12 +558,105 @@ describe('Formulário de orçamento', () => {
     await stubOpen(page);
     await page.waitForTimeout(1600);
     await page.fill('#f-nome', 'Bot');
+    await page.fill('#f-telefone', '34999990000');
     await page.fill('#f-cidade', 'X');
     await page.selectOption('#f-tipo', 'Outro');
     await page.evaluate(() => { document.getElementById('f-site').value = 'http://spam.example'; });
     await page.click('#lead-form button[type=submit]');
     assert.deepEqual(await page.evaluate(() => window.__opened), []);
+    await page.waitForTimeout(300);
+    assert.equal(received.some((r) => r.nome === 'Bot'), false);
     await ctx.close();
+  });
+});
+
+/* ------------------------------------------------------------------------ */
+describe('Registro de leads (servidor /api/lead)', () => {
+  const SITE = 'https://b3.example';
+  const silent = { info() {}, error() {} };
+  const valid = (extra = {}) => ({
+    nome: 'Ana Paula', telefone: '(34) 3333-4444', cidade: 'Monte Carmelo', tipo: 'Condomínio ou empreendimento',
+    servico: 'Consultoria especializada', mensagem: 'Área comum', elapsed: 5000, ...extra,
+  });
+  function req(body, { origin = SITE, type = 'application/json', method = 'POST' } = {}) {
+    const headers = { 'content-type': type };
+    if (origin) headers.origin = origin;
+    return new Request(SITE + '/api/lead', { method, headers, body: method === 'GET' ? undefined : (typeof body === 'string' ? body : JSON.stringify(body)) });
+  }
+  const call = (body, opts, env = LEAD_ENV, ip = '10.0.0.1') => handleLead(req(body, opts), env, { log: silent, ip });
+
+  test('lead válido é normalizado e entregue com o segredo', async () => {
+    const before = received.length;
+    const res = await call(valid({ nome: '  Ana   Paula ', utm_source: 'meta', utm_campaign: 'condominios' }));
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    const lead = received[before];
+    assert.equal(lead.nome, 'Ana Paula');
+    assert.equal(lead.telefone, '3433334444');
+    assert.equal(lead.token, 'segredo-de-teste');
+    assert.equal(lead.utm_source, 'meta');
+  });
+
+  test('textos que viram fórmula na planilha são neutralizados', async () => {
+    const before = received.length;
+    await call(valid({ cidade: '=HYPERLINK("http://golpe.example","clique")', mensagem: '+cmd|calc', utm_source: '=x' }));
+    const lead = received[before];
+    assert.equal(lead.cidade, `'=HYPERLINK("http://golpe.example","clique")`);
+    assert.equal(lead.mensagem, "'+cmd|calc");
+    assert.equal(lead.utm_source, '', 'UTM com caracteres inválidos é descartado');
+    assert.equal(sheetSafe('@SUM(A1)'), "'@SUM(A1)");
+    assert.equal(sheetSafe('Uberlândia'), 'Uberlândia');
+  });
+
+  test('origem estranha, sem origem, tipo de conteúdo ou método errados são recusados', async () => {
+    assert.equal((await call(valid(), { origin: 'https://site-falso.example' })).status, 403);
+    assert.equal((await call(valid(), { origin: '' })).status, 403);
+    assert.equal((await call(valid(), { type: 'text/plain' })).status, 415);
+    assert.equal((await call(valid(), { method: 'GET' })).status, 405);
+    const env = { ...LEAD_ENV, ALLOWED_ORIGINS: 'https://www.b3.example' };
+    assert.equal((await call(valid(), {}, env)).status, 403);
+    assert.equal((await call(valid(), { origin: 'https://www.b3.example' }, env)).status, 200);
+  });
+
+  test('corpo inválido ou grande demais é recusado', async () => {
+    assert.equal((await call('{nao é json')).status, 400);
+    assert.equal((await call('[1,2]')).status, 400);
+    assert.equal((await call(valid({ mensagem: 'x'.repeat(5000) }))).status, 413);
+  });
+
+  test('campos fora do padrão retornam 422 sem registrar', async () => {
+    const before = received.length;
+    const res = await call(valid({ telefone: '123', tipo: '<script>', servico: 'Outra coisa' }));
+    assert.equal(res.status, 422);
+    assert.deepEqual((await res.json()).errors, ['telefone', 'tipo', 'servico']);
+    assert.equal(received.length, before);
+  });
+
+  test('robôs (isca ou envio instantâneo) recebem "ok" mas não são registrados', async () => {
+    const before = received.length;
+    assert.equal((await call(valid({ website: 'http://spam' }))).status, 200);
+    assert.equal((await call(valid({ elapsed: 200 }))).status, 200);
+    assert.equal((await call(valid({ elapsed: undefined }))).status, 200);
+    assert.equal(received.length, before);
+  });
+
+  test('limite de envios por IP', async () => {
+    const env = { ...LEAD_ENV, LEAD_RATE_LIMIT: '3' };
+    const statuses = [];
+    for (let i = 0; i < 5; i++) statuses.push((await call(valid(), {}, env, '10.9.9.9')).status);
+    assert.deepEqual(statuses, [200, 200, 200, 429, 429]);
+    assert.equal((await call(valid(), {}, env, '10.9.9.10')).status, 200, 'outro IP não é afetado');
+  });
+
+  test('falhas de configuração não passam despercebidas', async () => {
+    assert.equal((await call(valid(), {}, {}, '10.7.0.1')).status, 500, 'sem destino configurado');
+    assert.equal((await call(valid(), {}, { ...LEAD_ENV, LEAD_WEBHOOK_TOKEN: 'errado' }, '10.7.0.2')).status, 502, 'segredo errado');
+    assert.equal((await call(valid(), {}, { LEAD_WEBHOOK_URL: 'http://planilha.example/hook' }, '10.7.0.3')).status, 502, 'webhook sem https');
+  });
+
+  test('pelo servidor do site: POST sem origem é recusado e a rota não aceita GET', async () => {
+    assert.equal((await fetch(BASE + '/api/lead', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(valid()) })).status, 403);
+    assert.equal((await fetch(BASE + '/api/lead')).status, 405);
   });
 });
 

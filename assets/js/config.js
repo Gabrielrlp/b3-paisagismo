@@ -26,6 +26,11 @@
        Permite ao escritório saber de qual campanha veio cada conversa. */
     appendCampaignRef: true,
 
+    /* Endereço (no próprio site) que registra os leads do formulário numa
+       planilha e/ou e-mail. Vazio = o formulário só abre o WhatsApp.
+       Os destinos são configurados na hospedagem (ver README → Leads). */
+    leadEndpoint: '/api/lead',
+
     instagramUrl: 'https://www.instagram.com/netomundim_/',
 
     /* Opcional: link público do perfil no Google (avaliações). Ex.:

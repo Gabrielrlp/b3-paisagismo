@@ -12,6 +12,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { handleLead } from '../lib/lead.js';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const PORT = Number(process.env.PORT || 4173);
@@ -34,7 +35,7 @@ const TYPES = {
 };
 
 // Mesmo bloqueio do .htaccess: nada de arquivos de desenvolvimento.
-const BLOCKED = /(^|\/)(\.[^/]*|node_modules|tests|scripts)(\/|$)|(^|\/)(package(-lock)?\.json|README\.md|vercel\.json|_headers)$/;
+const BLOCKED = /(^|\/)(\.[^/]*|node_modules|tests|scripts|lib|functions|netlify|api|docs)(\/|$)|(^|\/)(package(-lock)?\.json|README\.md|vercel\.json|_headers)$/;
 
 export function parseHeadersFile(text) {
   const rules = [];
@@ -83,9 +84,28 @@ async function send(res, status, path, file) {
   res.end(body);
 }
 
-export function start(port = PORT) {
+/* Encaminha /api/lead para o mesmo código usado em produção. Sem destino
+   configurado, registra o lead só no terminal (modo desenvolvimento). */
+async function apiLead(req, res, env) {
+  const chunks = [];
+  let size = 0;
+  for await (const c of req) { size += c.length; if (size > 65536) break; chunks.push(c); }
+  const request = new Request(`http://${req.headers.host}${req.url}`, {
+    method: req.method,
+    headers: Object.entries(req.headers).filter(([, v]) => typeof v === 'string'),
+    body: ['GET', 'HEAD'].includes(req.method) ? undefined : Buffer.concat(chunks),
+  });
+  const response = await handleLead(request, env, { ip: req.socket.remoteAddress || "" });
+  res.writeHead(response.status, Object.fromEntries(response.headers));
+  res.end(Buffer.from(await response.arrayBuffer()));
+}
+
+export function start(port = PORT, { env } = {}) {
+  const leadEnv = env || { ...process.env };
+  if (!leadEnv.LEAD_WEBHOOK_URL && !leadEnv.RESEND_API_KEY) leadEnv.LEAD_DEV_SINK = '1';
   const server = createServer(async (req, res) => {
     try {
+      if (req.url.split('?')[0] === '/api/lead') { await apiLead(req, res, leadEnv); return; }
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.writeHead(405, { Allow: 'GET, HEAD' }).end();
         return;
