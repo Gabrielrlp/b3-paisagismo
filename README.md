@@ -73,7 +73,7 @@ Na primeira vez em uma máquina nova, o Playwright pode pedir o navegador: `npx 
 | Logotipo oficial (SVG) | `.brand` no cabeçalho de `index.html`, `privacidade.html` e `404.html` |
 | Razão social, CNPJ e contato de privacidade | `privacidade.html`, seção 1 |
 | Imagem de compartilhamento com foto real | `assets/img/og-cover.jpg` (1200×630) |
-| Link do Google Meu Negócio / endereço (opcionais) | `assets/js/config.js` → `googleBusinessUrl`, `address` |
+| Link do perfil no Google Meu Negócio (avaliações) | `assets/js/config.js` → `googleBusinessUrl` (o endereço não é publicado; a página mostra só a região atendida) |
 
 ### Fotografias
 

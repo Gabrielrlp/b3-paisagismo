@@ -5,7 +5,7 @@
  *   - definir o número do WhatsApp do escritório;
  *   - ajustar as mensagens automáticas;
  *   - ligar Google Analytics 4 / Google Ads / Meta Pixel (tráfego pago);
- *   - informar links do Google Meu Negócio e endereço (opcionais).
+ *   - informar o link do perfil no Google Meu Negócio (opcional).
  * Nada aqui é secreto: tudo que está no front-end é público por natureza.
  */
 (function () {
@@ -37,8 +37,6 @@
        "https://g.page/r/XXXXXXXX/review". Vazio = bloco oculto. */
     googleBusinessUrl: '',
 
-    /* Opcional: endereço para exibição. Vazio = bloco oculto. */
-    address: '',
 
     /* Tráfego pago — deixe vazio para manter o site 100% sem rastreadores.
        Ao preencher qualquer ID, o banner de consentimento (LGPD) passa a

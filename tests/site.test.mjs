@@ -308,6 +308,22 @@ describe('WhatsApp e campanhas', () => {
     await ctx.close();
   });
 
+  test('link do Google Meu Negócio: oculto sem URL, exibido com URL https, ignorado se inválido', async () => {
+    let r = await open('/', DESKTOP);
+    assert.equal(await r.page.locator('[data-config-show="googleBusinessUrl"]').first().isVisible(), false);
+    await r.ctx.close();
+    r = await open('/', DESKTOP, { configPatch: (s) => s.replace("googleBusinessUrl: ''", "googleBusinessUrl: 'https://g.page/r/teste/review'") });
+    const links = await r.page.$$eval('a[data-config-href="googleBusinessUrl"]', (as) => as.map((a) => [a.href, !!a.offsetParent]));
+    assert.equal(links.length, 2);
+    for (const [href] of links) assert.equal(href, 'https://g.page/r/teste/review');
+    assert.ok(await r.page.locator('#contato [data-config-show="googleBusinessUrl"]').isVisible());
+    await r.ctx.close();
+    r = await open('/', DESKTOP, { configPatch: (s) => s.replace("googleBusinessUrl: ''", "googleBusinessUrl: 'javascript:alert(1)'") });
+    assert.equal(await r.page.locator('#contato [data-config-show="googleBusinessUrl"]').isVisible(), false);
+    assert.doesNotMatch(await r.page.getAttribute('#contato a[data-config-href]', 'href'), /javascript/);
+    await r.ctx.close();
+  });
+
   test('?foco=rural adapta o topo, a mensagem e o formulário', async () => {
     const { ctx, page } = await open('/?foco=rural', MOBILE);
     assert.match(await page.textContent('#hero-kicker'), /fazendas e propriedades rurais/);
